@@ -28,14 +28,15 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            os: macos-14
+            os: macos-15
             flags: -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           - target: macos-x86_64
-            os: macos-14
+            os: macos-15
             flags: -DCMAKE_OSX_ARCHITECTURES=x86_64 -DGGML_METAL=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           - target: linux-x86_64
             os: ubuntu-22.04
-            flags: -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON "-DCMAKE_EXE_LINKER_FLAGS=-static-libgcc -static-libstdc++"
+            flags: -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+            ldflags: -static-libgcc -static-libstdc++
           - target: windows-x86_64
             os: windows-2022
             flags: -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
@@ -49,7 +50,7 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          eval "cmake -B build $COMMON ${{ matrix.flags }}"
+          cmake -B build $COMMON ${{ matrix.flags }} "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.ldflags }}"
           cmake --build build --config Release --target whisper-cli -j 4
 
       - name: Collect
