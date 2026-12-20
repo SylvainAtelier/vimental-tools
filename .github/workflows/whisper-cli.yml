@@ -1,0 +1,101 @@
+name: whisper-cli
+
+# Builds a single-file, statically linked whisper-cli per desktop platform from a pinned
+# whisper.cpp tag and publishes them as release `whisper-<ref>`. Vimental's tool manifest
+# pins these files by SHA256 (see the SHA256SUMS asset).
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: whisper.cpp tag to build
+        required: true
+        default: b5907
+
+permissions:
+  contents: write
+
+env:
+  COMMON: >-
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF
+    -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF
+    -DCMAKE_POLICY_DEFAULT_CMP0091=NEW
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            os: macos-14
+            flags: -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          - target: macos-x86_64
+            os: macos-14
+            flags: -DCMAKE_OSX_ARCHITECTURES=x86_64 -DGGML_METAL=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          - target: linux-x86_64
+            os: ubuntu-22.04
+            flags: -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON "-DCMAKE_EXE_LINKER_FLAGS=-static-libgcc -static-libstdc++"
+          - target: windows-x86_64
+            os: windows-2022
+            flags: -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: ${{ inputs.ref }}
+
+      - name: Build
+        shell: bash
+        run: |
+          eval "cmake -B build $COMMON ${{ matrix.flags }}"
+          cmake --build build --config Release --target whisper-cli -j 4
+
+      - name: Collect
+        shell: bash
+        run: |
+          exe=whisper-cli; [ "$RUNNER_OS" = Windows ] && exe=whisper-cli.exe
+          src=$(find build/bin -name "$exe" -type f | head -1)
+          out="whisper-cli-${{ matrix.target }}"; [ "$RUNNER_OS" = Windows ] && out="$out.exe"
+          mkdir -p dist && cp "$src" "dist/$out"
+          echo "OUT=dist/$out" >> "$GITHUB_ENV"
+
+      - name: Check it is self-contained
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) otool -L "$OUT"; ! otool -L "$OUT" | tail -n +2 | grep -vE "^\s+/(System/Library|usr/lib)/" ;;
+            Linux) ldd "$OUT"; ! ldd "$OUT" | grep -vE "linux-vdso|libc\.so|libm\.so|ld-linux|libpthread|libdl|librt" ;;
+            Windows) dumpbin.exe //dependents "$OUT" 2>/dev/null || true ;;
+          esac
+
+      - name: Smoke test (native targets)
+        if: matrix.target != 'macos-x86_64'
+        shell: bash
+        run: |
+          curl -fsSL -o tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin
+          "$OUT" -m tiny.bin -f samples/jfk.wav -nt | tee result.txt
+          grep -qi "country" result.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum * | tee SHA256SUMS
+          gh release create "whisper-${{ inputs.ref }}" * --repo "$GITHUB_REPOSITORY" \
+            --title "whisper-cli ${{ inputs.ref }}" \
+            --notes "Statically linked whisper-cli built from ggml-org/whisper.cpp@${{ inputs.ref }} (MIT). One file per platform; see SHA256SUMS."
